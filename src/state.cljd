@@ -1,0 +1,54 @@
+(ns state)
+
+;; The whole game world lives in this atom.
+;;
+;;   :grid       — board geometry: cols, rows, tile-size (px)
+;;   :assets     — image + atlas paths and entity-name → atlas-key wiring
+;;   :tiles      — {[col row] → :floor | :wall | :exit}, populated by procgen
+;;   :character  — player entity (pos, hp, facing, inventory, invuln)
+;;   :npcs       — id → npc entity
+;;   :boxes      — id → box entity (carries :contains)
+;;   :items      — id → item entity (free-floating, picked up on entry)
+;;   :attack     — transient {:col :row :until} render flash, or nil
+;;   :time       — running game time (seconds), advanced by engine each tick
+;;   :game-state — :playing | :won | :dead
+;;   :ready?     — flipped on once Flame finishes loading assets
+
+(def empty-inventory (vec (repeat 9 nil)))
+
+(def initial
+  {:grid       {:cols 32 :rows 32 :tile-size 32.0}
+   :assets     {:image-path "dungeon.png"
+                :atlas-path "atlas.txt"
+                ;; logical entity → atlas region or animation base
+                :sprites    {:floor "floor_3"
+                             :wall  "wall_mid"
+                             :exit  "hole"
+                             :box-full  "chest_full_open_anim_f0"
+                             :box-empty "chest_empty_open_anim_f0"
+                             :potion    "flask_red"
+                             :key       "coin_anim"   ;; animated, base name
+                             :sword     "weapon_knight_sword"
+                             :heart-full  "ui_heart_full"
+                             :heart-empty "ui_heart_empty"
+                             ;; animations: each has _f0.._fN frames
+                             :hero-idle "knight_m_idle_anim"
+                             :hero-run  "knight_m_run_anim"
+                             :hero-hit  "knight_m_hit_anim"
+                             :slime-idle "imp_idle_anim"
+                             :slime-run  "imp_run_anim"}}
+   :tiles      {}
+   :character  {:col 0 :row 0
+                :hp 5 :max-hp 8
+                :facing [0 0]
+                :invuln-until 0.0
+                :inventory empty-inventory}
+   :npcs       {}
+   :boxes      {}
+   :items      {}
+   :attack     nil
+   :time       0.0
+   :game-state :playing
+   :ready?     false})
+
+(def !state (atom initial))

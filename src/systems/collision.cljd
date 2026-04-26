@@ -1,0 +1,42 @@
+(ns systems.collision
+  (:require [world.grid :as grid]))
+
+;; All "what's at (c,r)?" and "can X step there?" questions live here. Other
+;; systems consult collision instead of inspecting tiles or entities directly,
+;; which means changing collision rules (e.g. flying enemies, ghosts that
+;; pass walls) is a one-file edit.
+
+;; --- entity lookup --------------------------------------------------------
+(defn npc-at [world c r]
+  (some (fn [[id npc]]
+          (when (and (= (:col npc) c) (= (:row npc) r)) [id npc]))
+        (:npcs world)))
+
+(defn box-at [world c r]
+  (some (fn [[id box]]
+          (when (and (= (:col box) c) (= (:row box) r)) [id box]))
+        (:boxes world)))
+
+(defn item-at [world c r]
+  (some (fn [[id it]]
+          (when (and (= (:col it) c) (= (:row it) r)) [id it]))
+        (:items world)))
+
+(defn character-at? [world c r]
+  (let [{:keys [col row]} (:character world)]
+    (and (= col c) (= row r))))
+
+;; --- predicates -----------------------------------------------------------
+(defn tile-passable? [world c r]
+  (and (grid/in-bounds? (:grid world) c r)
+       (grid/floor? world c r)))
+
+(defn passable-for-character? [world c r]
+  (and (tile-passable? world c r)
+       (nil? (box-at world c r))))
+
+(defn passable-for-npc? [world c r]
+  (and (tile-passable? world c r)
+       (nil? (box-at world c r))
+       (not (character-at? world c r))
+       (nil? (npc-at world c r))))

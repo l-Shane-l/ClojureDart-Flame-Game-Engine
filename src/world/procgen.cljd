@@ -1,0 +1,99 @@
+(ns world.procgen)
+
+;; Drunken walk dungeon generator. Pure: takes a fresh world (just :grid set)
+;; and returns a populated one (:tiles, :character, :npcs, :boxes, :items,
+;; :game-state).
+;;
+;; The walker starts at the center, randomly steps into adjacent cells, and
+;; carves them into floor. It is bounded so it stays away from the edge.
+;; This produces a single connected blob — perfect for a small dungeon.
+
+(def ^:private dirs [[1 0] [-1 0] [0 1] [0 -1]])
+
+(defn- carve [{:keys [cols rows]} steps]
+  (let [margin 1
+        cx (quot cols 2)
+        cy (quot rows 2)]
+    (loop [pos [cx cy]
+           floors #{[cx cy]}
+           path  [[cx cy]]
+           remaining steps]
+      (if (zero? remaining)
+        {:floors floors :path path}
+        (let [[c r] pos
+              [dc dr] (rand-nth dirs)
+              nc (+ c dc) nr (+ r dr)
+              valid? (and (<= margin nc (- cols margin 1))
+                          (<= margin nr (- rows margin 1)))
+              next-pos (if valid? [nc nr] pos)]
+          (recur next-pos
+                 (conj floors next-pos)
+                 (conj path next-pos)
+                 (dec remaining)))))))
+
+(defn- fill-walls [grid floors]
+  (let [{:keys [cols rows]} grid]
+    (into {}
+          (for [c (range cols) r (range rows)]
+            [[c r] (if (contains? floors [c r]) :floor :wall)]))))
+
+(defn- farthest-from
+  "Approximation: pick the path point furthest (by Chebyshev distance) from
+  origin among the floor set."
+  [origin floors]
+  (let [[ox oy] origin]
+    (apply max-key
+           (fn [[c r]] (max (.abs (- c ox)) (.abs (- r oy))))
+           floors)))
+
+(defn- pick-random [floors avoid n]
+  (let [pool (vec (remove avoid floors))]
+    (loop [picked [] avail pool i 0]
+      (if (or (= i n) (empty? avail))
+        picked
+        (let [idx (rand-int (count avail))
+              cell (nth avail idx)]
+          (recur (conj picked cell)
+                 (into [] (concat (subvec avail 0 idx) (subvec avail (inc idx))))
+                 (inc i)))))))
+
+(defn generate
+  "Take an empty world (just :grid populated) and return a populated one."
+  [world]
+  (let [{:keys [cols rows]} (:grid world)
+        target-floor (max 200 (quot (* cols rows) 3))   ;; ~33% open
+        {:keys [floors]} (carve (:grid world) (* target-floor 3))
+        floor-set floors
+        tiles (fill-walls (:grid world) floor-set)
+        ;; entity placement
+        spawn  [(quot cols 2) (quot rows 2)]
+        exit   (farthest-from spawn floor-set)
+        avoid  #{spawn exit}
+        [key-cell] (pick-random floor-set avoid 1)
+        avoid'   (conj avoid key-cell)
+        npc-cells  (pick-random floor-set avoid' 4)
+        avoid''  (into avoid' npc-cells)
+        box-cells  (pick-random floor-set avoid'' 6)
+        ;; build entity maps
+        npcs   (into {} (map-indexed (fn [i [c r]]
+                                       [(keyword (str "slime-" i))
+                                        {:kind :slime :col c :row r :facing [1 0]}])
+                                     npc-cells))
+        boxes  (into {} (map-indexed (fn [i [c r]]
+                                       [(keyword (str "box-" i))
+                                        {:col c :row r
+                                         :contains (if (zero? (mod i 3)) nil :potion)}])
+                                     box-cells))
+        items  (when key-cell
+                 {:item-key {:kind :key :col (first key-cell) :row (second key-cell)}})
+        ;; mark exit tile
+        tiles' (assoc tiles exit :exit)]
+    (assoc world
+           :tiles tiles'
+           :character (assoc (:character world) :col (first spawn) :row (second spawn))
+           :npcs npcs
+           :boxes boxes
+           :items (or items {})
+           :attack nil
+           :time 0.0
+           :game-state :playing)))

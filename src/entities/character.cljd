@@ -1,0 +1,12 @@
+(ns entities.character)
+
+;; The player. Position + combat status + inventory. Procgen sets :col/:row;
+;; everything else has sensible defaults.
+
+(defn make [col row]
+  {:col col :row row
+   :hp 3 :max-hp 3
+   :facing [1 0]
+   :invuln-until 0.0
+   :next-attack-at 0.0
+   :inventory (vec (repeat 9 nil))})

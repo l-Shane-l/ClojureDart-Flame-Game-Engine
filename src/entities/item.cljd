@@ -1,0 +1,6 @@
+(ns entities.item)
+
+;; A free-floating item. :kind is :potion or :key for now.
+
+(defn make [kind col row]
+  {:kind kind :col col :row row})

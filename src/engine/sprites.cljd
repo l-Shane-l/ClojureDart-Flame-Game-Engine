@@ -1,0 +1,33 @@
+(ns engine.sprites
+  (:require ["package:flame/components.dart" :as fc]
+            ["dart:ui" :as ui]))
+
+;; Atlas-aware sprite & animation builders. The atlas is `name → {:x :y :w :h}`
+;; on the master spritesheet. These helpers crop named regions into Flame
+;; primitives. Nothing here knows about game state — pure projection.
+
+(defn ^fc/Sprite from-region [^ui/Image image region]
+  (fc/Sprite. image
+              .srcPosition (fc/Vector2. (:x region) (:y region))
+              .srcSize     (fc/Vector2. (:w region) (:h region))))
+
+(defn ^fc/Sprite named [^ui/Image image atlas region-name]
+  (from-region image (get atlas region-name)))
+
+(defn ^fc/SpriteAnimation animation
+  "Build a SpriteAnimation by stitching frames `<base>_f0..<base>_f<n-1>`."
+  [^ui/Image image atlas base frame-count step-time]
+  (let [sprites (mapv (fn [i] (named image atlas (str base "_f" i)))
+                      (range frame-count))]
+    (fc/SpriteAnimation.spriteList sprites .stepTime step-time)))
+
+(defn ^fc/Vector2 grid->pos [tile-size col row]
+  (fc/Vector2. (* tile-size col) (* tile-size row)))
+
+(defn ^fc/Vector2 cell-center [tile-size col row]
+  (fc/Vector2. (+ (* tile-size col) (/ tile-size 2.0))
+               (+ (* tile-size row) (/ tile-size 2.0))))
+
+(defn ^fc/Vector2 cell-bottom-center [tile-size col row]
+  (fc/Vector2. (+ (* tile-size col) (/ tile-size 2.0))
+               (+ (* tile-size row) tile-size)))

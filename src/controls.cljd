@@ -1,0 +1,41 @@
+(ns controls
+  (:require ["package:flutter/services.dart" :as srv]
+            [state :as s]
+            [systems.movement :as mv]
+            [systems.inventory :as inv]
+            [systems.combat :as combat]))
+
+;; The input dispatcher. Lives at the top of the action chain — composes
+;; orthogonal systems (move + pickup + exit-check) into a single transform
+;; per player intent.
+
+(defn move! [dc dr]
+  (swap! s/!state
+         (fn [w]
+           (-> w
+               (mv/step-character dc dr)
+               inv/pickup-on-entry
+               inv/maybe-step-on-exit))))
+
+(def ^:private digit-keys
+  {srv.LogicalKeyboardKey/digit1 0
+   srv.LogicalKeyboardKey/digit2 1
+   srv.LogicalKeyboardKey/digit3 2
+   srv.LogicalKeyboardKey/digit4 3
+   srv.LogicalKeyboardKey/digit5 4
+   srv.LogicalKeyboardKey/digit6 5
+   srv.LogicalKeyboardKey/digit7 6
+   srv.LogicalKeyboardKey/digit8 7
+   srv.LogicalKeyboardKey/digit9 8})
+
+(defn handle-key-down [logical-key]
+  (when (= :playing (:game-state @s/!state))
+    (cond
+      (= logical-key srv.LogicalKeyboardKey/arrowLeft)  (move! -1 0)
+      (= logical-key srv.LogicalKeyboardKey/arrowRight) (move!  1 0)
+      (= logical-key srv.LogicalKeyboardKey/arrowUp)    (move!  0 -1)
+      (= logical-key srv.LogicalKeyboardKey/arrowDown)  (move!  0  1)
+      (= logical-key srv.LogicalKeyboardKey/space)      (combat/attack!)
+      :else
+      (when-let [slot (get digit-keys logical-key)]
+        (inv/use-slot! slot)))))

@@ -1,0 +1,19 @@
+(ns systems.tick
+  (:require [state :as s]
+            [systems.ai :as ai]
+            [systems.combat :as combat]))
+
+;; The game-loop step. The engine accumulates dt and calls (tick! dt) on a
+;; fixed cadence. Adding a new tickable system = add a line here.
+;;
+;;   (-> world ai/tick combat/tick status/tick fov/tick ...)
+
+(defn step [world dt]
+  (-> world
+      (update :time + dt)
+      ai/tick
+      combat/tick))
+
+(defn tick! [dt]
+  (when (= :playing (:game-state @s/!state))
+    (swap! s/!state step dt)))

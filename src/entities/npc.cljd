@@ -1,0 +1,4 @@
+(ns entities.npc)
+
+(defn make [kind col row]
+  {:kind kind :col col :row row :facing [1 0]})

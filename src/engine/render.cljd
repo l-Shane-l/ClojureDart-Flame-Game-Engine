@@ -1,0 +1,75 @@
+(ns engine.render
+  (:require ["package:flame/components.dart" :as fc]
+            ["package:flame/effects.dart" :as fx]
+            ["dart:ui" :as ui]
+            [state :as s]
+            [engine.sprites :as sp]))
+
+;; The Flame projection layer. !state is the source of truth; SpriteComponents
+;; (and their animation cousins) are mirrors. The watcher in `watch-state!`
+;; reconciles changes by mutating components rather than recreating them.
+
+;; --- factories ------------------------------------------------------------
+(defn ^fc/SpriteComponent tile-comp [tile-size sprite col row]
+  (fc/SpriteComponent.
+    .sprite   sprite
+    .size     (fc/Vector2.all tile-size)
+    .position (sp/grid->pos tile-size col row)))
+
+(defn ^fc/SpriteAnimationComponent anim-comp
+  "Animated entity, drawn at given pixel size, anchored bottom-center on its
+  tile so taller sprites (knight is 16x28) don't sink into the floor."
+  [animation tile-size px-w px-h col row]
+  (fc/SpriteAnimationComponent.
+    .animation animation
+    .size      (fc/Vector2. px-w px-h)
+    .anchor    fc/Anchor.bottomCenter
+    .position  (sp/cell-bottom-center tile-size col row)))
+
+(defn ^fc/SpriteComponent item-comp [tile-size sprite col row]
+  (fc/SpriteComponent.
+    .sprite   sprite
+    .size     (fc/Vector2.all (* tile-size 0.7))
+    .anchor   fc/Anchor.center
+    .position (sp/cell-center tile-size col row)))
+
+(defn ^fc/SpriteAnimationComponent anim-item-comp [animation tile-size col row]
+  (fc/SpriteAnimationComponent.
+    .animation animation
+    .size      (fc/Vector2.all (* tile-size 0.7))
+    .anchor    fc/Anchor.center
+    .position  (sp/cell-center tile-size col row)))
+
+;; --- position sync --------------------------------------------------------
+(defn move-to! [^fc/PositionComponent comp tile-size col row]
+  (.setFrom (.-position comp) (sp/grid->pos tile-size col row)))
+
+(defn move-bottom-center-to! [^fc/PositionComponent comp tile-size col row]
+  (.setFrom (.-position comp) (sp/cell-bottom-center tile-size col row)))
+
+(defn move-center-to! [^fc/PositionComponent comp tile-size col row]
+  (.setFrom (.-position comp) (sp/cell-center tile-size col row)))
+
+;; Flip the sprite horizontally based on the entity's facing dx.
+;; Vertical-only moves (dx = 0) leave the existing flip state alone, so the
+;; character keeps its last-horizontal-facing while moving up or down.
+(defn apply-facing! [^fc/PositionComponent comp facing]
+  (when-let [dx (and facing (first facing))]
+    (when (and (number? dx) (not (zero? dx)))
+      (set! (.-x (.-scale comp)) (if (neg? dx) -1.0 1.0)))))
+
+;; --- attack flash ---------------------------------------------------------
+;; Spawn a sword sprite at the target cell and add a RotateEffect to it so
+;; it swings during its short lifetime. The component is removed externally
+;; (when the :attack key clears in state) — until then it spins.
+(defn ^fc/SpriteComponent attack-flash-comp [tile-size sword-sprite col row duration]
+  (let [comp (fc/SpriteComponent.
+               .sprite   sword-sprite
+               .size     (fc/Vector2.all (* tile-size 0.9))
+               .anchor   fc/Anchor.center
+               .position (sp/cell-center tile-size col row))
+        ;; rotate from -π/2 to +π/2 over `duration` — a left-to-right slash.
+        controller (fx/EffectController. .duration duration)]
+    (set! (.-angle comp) (- (/ 3.14159265 2)))
+    (.add comp (fx/RotateEffect.by 3.14159265 controller))
+    comp))

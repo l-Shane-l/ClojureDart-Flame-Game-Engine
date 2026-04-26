@@ -1,0 +1,261 @@
+(ns engine.game
+  (:require ["package:flutter/widgets.dart" :as w]
+            ["package:flutter/services.dart" :as srv]
+            ["package:flame/game.dart" :as fg]
+            ["package:flame/components.dart" :as fc]
+            ["package:flame/events.dart" :as fe]
+            ["dart:ui" :as ui]
+            [cljd.set :as cset]
+            [state :as s]
+            [controls :as ctrl]
+            [systems.tick :as tick]
+            [engine.sprites :as sp]
+            [engine.render :as render]
+            [repository.assets :as assets]
+            [world.procgen :as procgen]))
+
+;; The Flame ↔ Clojure bridge. Owns:
+;;   - the asset image + parsed atlas
+;;   - a cache of named Sprites and SpriteAnimations
+;;   - mutable component handles needed for incremental sync
+;;   - the tick accumulator (engine-internal, not world state)
+;;
+;; All gameplay logic lives outside this file. The deftype only:
+;;   1. boots the world (procgen + components)
+;;   2. drives the game loop (update → tick!)
+;;   3. dispatches input (onKeyEvent → controls)
+;;   4. mirrors !state changes onto components (the watchers)
+
+(def ^:private tick-rate 0.4)        ;; seconds per AI tick
+
+;; --- sprite cache ---------------------------------------------------------
+;; Built once at boot from atlas + image. Lookup keyed by logical entity name.
+
+(defn- build-sprites [image atlas sprite-map]
+  (let [s (fn [k frames step]
+            (sp/animation image atlas (get sprite-map k) frames step))
+        n (fn [k] (sp/named image atlas (get sprite-map k)))]
+    {:floor       (n :floor)
+     :wall        (n :wall)
+     :exit        (n :exit)
+     :potion      (n :potion)
+     :sword       (n :sword)
+     :heart-full  (n :heart-full)
+     :heart-empty (n :heart-empty)
+     ;; animations
+     :box-anim    (sp/animation image atlas "chest_full_open_anim" 3 0.4)
+     :key         (s :key 4 0.12)
+     :hero-idle   (s :hero-idle 4 0.18)
+     :slime-idle  (s :slime-idle 4 0.16)}))
+
+;; --- component construction ----------------------------------------------
+(defn- ^fc/SpriteAnimationComponent make-character-comp [tile-size cache ch]
+  ;; knight is 16x28; render at 2x = 32x56
+  (render/anim-comp (:hero-idle cache) tile-size
+                    (* tile-size 1.0) (* tile-size 1.75)
+                    (:col ch) (:row ch)))
+
+(defn- ^fc/SpriteAnimationComponent make-npc-comp [tile-size cache npc]
+  ;; imp is 16x16; render at 2x = 32x32
+  (render/anim-comp (:slime-idle cache) tile-size
+                    tile-size tile-size
+                    (:col npc) (:row npc)))
+
+(defn- make-box-comp [tile-size cache box]
+  (render/anim-item-comp (:box-anim cache) tile-size (:col box) (:row box)))
+
+(defn- make-item-comp [tile-size cache item]
+  (case (:kind item)
+    :key    (render/anim-item-comp (:key cache) tile-size
+                                   (:col item) (:row item))
+    :potion (render/item-comp tile-size (:potion cache) (:col item) (:row item))
+    (render/item-comp tile-size (:potion cache) (:col item) (:row item))))
+
+;; --- watchers -------------------------------------------------------------
+(defn- sync-character! [self tile-size new]
+  (when-let [^fc/PositionComponent pc (.-player self)]
+    (render/move-bottom-center-to! pc tile-size (:col new) (:row new))
+    (render/apply-facing! pc (:facing new))))
+
+(defn- ^:async sync-npcs! [self world-ref tile-size cache old-npcs new-npcs]
+  (let [comps (.-npcSprites self)
+        old-ids (set (keys old-npcs))
+        new-ids (set (keys new-npcs))
+        removed (cset/difference old-ids new-ids)
+        added   (cset/difference new-ids old-ids)]
+    ;; remove
+    (doseq [id removed]
+      (when-let [c (get comps id)] (.removeFromParent c)))
+    ;; add
+    (let [comps' (volatile! comps)]
+      (doseq [id added]
+        (let [npc (get new-npcs id)
+              c (make-npc-comp tile-size cache npc)]
+          (await (.add (.-world world-ref) c))
+          (vswap! comps' assoc id c)))
+      ;; move existing
+      (doseq [[id npc] new-npcs]
+        (when-let [c (get @comps' id)]
+          (when (not= (get old-npcs id) npc)
+            (render/move-bottom-center-to! c tile-size (:col npc) (:row npc))
+            (render/apply-facing! c (:facing npc)))))
+      (set! (.-npcSprites self) (apply dissoc @comps' removed)))))
+
+(defn- sync-boxes! [self old-boxes new-boxes]
+  (let [comps (.-boxSprites self)
+        removed (cset/difference (set (keys old-boxes)) (set (keys new-boxes)))]
+    (doseq [id removed]
+      (when-let [c (get comps id)] (.removeFromParent c)))
+    (set! (.-boxSprites self) (apply dissoc comps removed))))
+
+(defn- ^:async sync-items! [self world-ref tile-size cache old-items new-items]
+  (let [comps (.-itemSprites self)
+        old-ids (set (keys old-items))
+        new-ids (set (keys new-items))
+        removed (cset/difference old-ids new-ids)
+        added   (cset/difference new-ids old-ids)]
+    (doseq [id removed]
+      (when-let [c (get comps id)] (.removeFromParent c)))
+    (let [comps' (volatile! (apply dissoc comps removed))]
+      (doseq [id added]
+        (let [it (get new-items id)
+              c (make-item-comp tile-size cache it)]
+          (await (.add (.-world world-ref) c))
+          (vswap! comps' assoc id c)))
+      (set! (.-itemSprites self) @comps'))))
+
+(defn- ^:async sync-attack! [self world-ref tile-size cache old-atk new-atk]
+  (when (and old-atk (or (nil? new-atk)
+                         (not= [(:col old-atk) (:row old-atk)]
+                               [(:col new-atk) (:row new-atk)])))
+    (when-let [c (.-attack self)]
+      (.removeFromParent c)
+      (set! (.-attack self) nil)))
+  (when (and new-atk (nil? (.-attack self)))
+    (let [now    (:time @s/!state)
+          dur    (max 0.05 (- (:until new-atk) now))
+          c (render/attack-flash-comp tile-size (:sword cache)
+                                      (:col new-atk) (:row new-atk) dur)]
+      (await (.add (.-world world-ref) c))
+      (set! (.-attack self) c))))
+
+(defn- sync-overlays! [^fg/FlameGame game old-state new-state]
+  (let [oldgs (:game-state old-state)
+        newgs (:game-state new-state)]
+    (when (not= oldgs newgs)
+      (case oldgs
+        :dead (.remove (.-overlays game) "died")
+        :won  (.remove (.-overlays game) "won")
+        nil)
+      (case newgs
+        :dead (.add (.-overlays game) "died")
+        :won  (.add (.-overlays game) "won")
+        nil))))
+
+;; --- the deftype ----------------------------------------------------------
+(deftype RogueGame [^:mutable player
+                    ^:mutable npcSprites
+                    ^:mutable boxSprites
+                    ^:mutable itemSprites
+                    ^:mutable attack
+                    ^:mutable acc
+                    ^:mutable image
+                    ^:mutable atlas
+                    ^:mutable cache]
+  :extends fg/FlameGame
+  ^:mixin fe/KeyboardEvents
+
+  (^:async onLoad [this]
+    (.onLoad ^super this)
+    ;; load assets
+    (let [{:keys [image-path atlas-path sprites]} (:assets @s/!state)
+          img (await (assets/load-image this image-path))
+          atl (await (assets/load-atlas this atlas-path))
+          c   (build-sprites img atl sprites)]
+      (set! (.-image this) img)
+      (set! (.-atlas this) atl)
+      (set! (.-cache this) c))
+    ;; procgen
+    (swap! s/!state procgen/generate)
+    ;; build all components
+    (let [{{:keys [tile-size]} :grid
+           tiles :tiles
+           ch :character npcs :npcs boxes :boxes items :items} @s/!state
+          cache (.-cache this)
+          world (.-world this)]
+
+      ;; tile floor — a single SpriteComponent per cell
+      (doseq [[[c r] kind] tiles]
+        (let [s (case kind
+                  :floor (:floor cache)
+                  :wall  (:wall cache)
+                  :exit  (:exit cache)
+                  (:floor cache))]
+          (await (.add world (render/tile-comp tile-size s c r)))))
+
+      ;; player
+      (let [pc (make-character-comp tile-size cache ch)]
+        (await (.add world pc))
+        (set! (.-player this) pc)
+        (.follow (.-camera this) pc .snap true))
+
+      ;; npcs
+      (let [m (volatile! {})]
+        (doseq [[id npc] npcs]
+          (let [c (make-npc-comp tile-size cache npc)]
+            (await (.add world c))
+            (vswap! m assoc id c)))
+        (set! (.-npcSprites this) @m))
+
+      ;; boxes
+      (let [m (volatile! {})]
+        (doseq [[id b] boxes]
+          (let [c (make-box-comp tile-size cache b)]
+            (await (.add world c))
+            (vswap! m assoc id c)))
+        (set! (.-boxSprites this) @m))
+
+      ;; items
+      (let [m (volatile! {})]
+        (doseq [[id it] items]
+          (let [c (make-item-comp tile-size cache it)]
+            (await (.add world c))
+            (vswap! m assoc id c)))
+        (set! (.-itemSprites this) @m)))
+
+    ;; reactive sync — one watcher, fires on every swap!
+    (let [self this
+          tile-size (get-in @s/!state [:grid :tile-size])
+          cache (.-cache this)]
+      (add-watch s/!state ::sync
+                 (fn [_ _ old new]
+                   (when (not= (:character old) (:character new))
+                     (sync-character! self tile-size (:character new)))
+                   (when (not= (:npcs old) (:npcs new))
+                     (sync-npcs! self self tile-size cache (:npcs old) (:npcs new)))
+                   (when (not= (:boxes old) (:boxes new))
+                     (sync-boxes! self (:boxes old) (:boxes new)))
+                   (when (not= (:items old) (:items new))
+                     (sync-items! self self tile-size cache (:items old) (:items new)))
+                   (when (not= (:attack old) (:attack new))
+                     (sync-attack! self self tile-size cache (:attack old) (:attack new)))
+                   (sync-overlays! self old new))))
+
+    ;; show HUD
+    (.add (.-overlays this) "hud")
+    (swap! s/!state assoc :ready? true)
+    nil)
+
+  (update [this dt]
+    (.update ^super this dt)
+    (set! (.-acc this) (+ (.-acc this) dt))
+    (while (>= (.-acc this) tick-rate)
+      (tick/tick! tick-rate)
+      (set! (.-acc this) (- (.-acc this) tick-rate))))
+
+  (onKeyEvent [this event keys-pressed]
+    (when (dart/is? event srv/KeyDownEvent)
+      (ctrl/handle-key-down (.-logicalKey event)))
+    w.KeyEventResult/handled))
+
+(defn new-game [] (RogueGame. nil {} {} {} nil 0.0 nil {} {}))

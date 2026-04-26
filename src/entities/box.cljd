@@ -1,0 +1,7 @@
+(ns entities.box)
+
+;; A breakable box. :contains is the kind of item it drops on break, or nil
+;; for "empty box" (smashes to nothing).
+
+(defn make [col row contains]
+  {:col col :row row :contains contains})

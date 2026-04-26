@@ -1,0 +1,29 @@
+(ns repository.assets
+  (:require ["package:flame/game.dart" :as fg]
+            ["dart:core" :as dc]))
+
+;; The I/O moat. Loads images and parses the atlas. Returns plain Clojure
+;; data (a map of region-name → {:x :y :w :h}). No Sprites built here —
+;; that's engine/sprites.cljd's job.
+
+(defn ^:async load-image [^fg/FlameGame game path]
+  (await (.load (.-images game) path)))
+
+(defn- parse-line [line]
+  (let [parts (.split (.trim line) " ")]
+    (when (and (= (.-length parts) 5)
+               (not (.-isEmpty (nth parts 0))))
+      [(nth parts 0)
+       {:x (dc/int.parse (nth parts 1))
+        :y (dc/int.parse (nth parts 2))
+        :w (dc/int.parse (nth parts 3))
+        :h (dc/int.parse (nth parts 4))}])))
+
+(defn parse-atlas [^String text]
+  (into {}
+        (keep parse-line)
+        (.split text "\n")))
+
+(defn ^:async load-atlas [^fg/FlameGame game path]
+  (let [raw (await (.readFile (.-assets game) path))]
+    (parse-atlas raw)))

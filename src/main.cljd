@@ -1,0 +1,12 @@
+(ns main
+  (:require ["package:flutter/widgets.dart" :as w]
+            ["package:flame/game.dart" :as fg]
+            [engine.game :as g]
+            [engine.overlays :as overlays]))
+
+(defn main []
+  (w/WidgetsFlutterBinding.ensureInitialized)
+  (w/runApp
+    (fg/GameWidget.
+      .game (g/new-game)
+      .overlayBuilderMap (overlays/overlay-map))))

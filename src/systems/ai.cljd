@@ -1,0 +1,19 @@
+(ns systems.ai
+  (:require [systems.movement :as mv]))
+
+;; All NPCs random-walk for now. Add new behaviours by branching on (:kind npc).
+;; Each NPC sees the world *as it was at the start of the tick*, so they
+;; can't pile onto the same cell.
+
+(def ^:private dirs [[1 0] [-1 0] [0 1] [0 -1] [0 0]])
+
+(defn- step-one [world npc]
+  (let [[dc dr] (rand-nth dirs)]
+    (mv/step-npc world npc dc dr)))
+
+(defn tick [world]
+  (update world :npcs
+          (fn [npcs]
+            (into {}
+                  (map (fn [[id npc]] [id (step-one world npc)]))
+                  npcs))))

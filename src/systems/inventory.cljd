@@ -1,0 +1,52 @@
+(ns systems.inventory
+  (:require [state :as s]
+            [systems.collision :as col]
+            [world.grid :as grid]))
+
+;; Pickup is automatic on tile entry. Use is keyboard-driven (1-9 keys).
+;;
+;; Inventory is a 9-slot vector. Slots are nil or a keyword item kind
+;; (:potion, :key). First-empty pickup. Slot reuse on use.
+
+(defn- first-empty-slot [inv]
+  (first (keep-indexed (fn [i v] (when (nil? v) i)) inv)))
+
+(defn- add-to-inventory [inv item]
+  (if-let [slot (first-empty-slot inv)]
+    (assoc inv slot (:kind item))
+    inv))   ;; full → drop on floor (item stays as is for now)
+
+(defn pickup-on-entry [world]
+  (let [{:keys [col row]} (:character world)]
+    (if-let [[id item] (col/item-at world col row)]
+      (-> world
+          (update-in [:character :inventory] add-to-inventory item)
+          (update :items dissoc id))
+      world)))
+
+(defn maybe-step-on-exit [world]
+  (let [{:keys [col row inventory]} (:character world)
+        has-key? (some #(= % :key) inventory)]
+    (if (and has-key? (grid/exit? world col row))
+      (assoc world :game-state :won)
+      world)))
+
+;; --- effects of using an item slot ---------------------------------------
+(defmulti use-slot (fn [_world kind] kind))
+
+(defmethod use-slot :potion [world _]
+  (update world :character
+          (fn [c] (assoc c :hp (min (:max-hp c) (inc (:hp c)))))))
+
+(defmethod use-slot :default [world _] world)
+
+(defn use-slot! [n]
+  (swap! s/!state
+         (fn [w]
+           (let [inv (get-in w [:character :inventory])
+                 kind (nth inv n)]
+             (if (nil? kind)
+               w
+               (-> w
+                   (assoc-in [:character :inventory n] nil)
+                   (use-slot kind)))))))

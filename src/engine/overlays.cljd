@@ -1,0 +1,90 @@
+(ns engine.overlays
+  (:require ["package:flutter/material.dart" :as m]
+            ["package:flutter/widgets.dart" :as w]
+            ["package:flame/game.dart" :as fg]
+            [state :as s]))
+
+;; Flutter overlays drawn ON TOP of the FlameGame canvas via GameWidget's
+;; overlayBuilderMap. They subscribe to !state with a tiny add-watch wrapper
+;; so they redraw on world change.
+
+(defn- listenable-from-atom [a]
+  (let [^w/ValueNotifier vn (w/ValueNotifier. @a)]
+    (add-watch a (keyword (gensym "ov-"))
+               (fn [_ _ _ new] (set! (.-value vn) new)))
+    vn))
+
+(defn- hud-impl []
+  (let [vn (listenable-from-atom s/!state)]
+    (w/ValueListenableBuilder.
+      .valueListenable vn
+      .builder
+      (fn [^w/BuildContext ctx world _child]
+        (let [hp     (get-in world [:character :hp])
+              max-hp (get-in world [:character :max-hp])
+              inv    (get-in world [:character :inventory])]
+          (w/SafeArea.
+            .child
+            (w/Padding.
+              .padding (m/EdgeInsets.all 12.0)
+              .child
+              (w/Column.
+                .crossAxisAlignment w/CrossAxisAlignment.start
+                .mainAxisSize w/MainAxisSize.min
+                .children
+                [(w/Row.
+                   .mainAxisSize w/MainAxisSize.min
+                   .children
+                   (vec (for [i (range max-hp)]
+                          (w/Padding.
+                            .padding (m/EdgeInsets.only .right 4.0)
+                            .child
+                            (m/Icon.
+                              (if (< i hp) m/Icons.favorite m/Icons.favorite_border)
+                              .color (if (< i hp) m/Colors.red m/Colors.white54)
+                              .size 24.0)))))
+                 (w/SizedBox. .height 8.0)
+                 (w/Row.
+                   .mainAxisSize w/MainAxisSize.min
+                   .children
+                   (vec (for [i (range 9)]
+                          (w/Container.
+                            .width 28.0 .height 28.0
+                            .margin (m/EdgeInsets.only .right 4.0)
+                            .decoration
+                            (m/BoxDecoration.
+                              .border (m/Border.all .color m/Colors.white70 .width 1.0)
+                              .color (m/Color. 0x66000000))
+                            .child
+                            (w/Center.
+                              .child
+                              (m/Text.
+                                (case (nth inv i)
+                                  :potion "P"
+                                  :key    "K"
+                                  "")
+                                .style (m/TextStyle. .color m/Colors.white .fontSize 14.0)))))))]))))))))
+
+(defn- centered-banner [title subtitle]
+  (w/Container.
+    .color (m/Color. 0x99000000)
+    .child
+    (w/Center.
+      .child
+      (w/Column.
+        .mainAxisSize w/MainAxisSize.min
+        .children
+        [(m/Text. title .style (m/TextStyle. .color m/Colors.white .fontSize 48.0 .fontWeight w/FontWeight.bold))
+         (w/SizedBox. .height 16.0)
+         (m/Text. subtitle .style (m/TextStyle. .color m/Colors.white70 .fontSize 16.0))]))))
+
+;; The OverlayBuilder type is `Widget Function(BuildContext, Game)`. cljd
+;; needs explicit param types on these lambdas for the assignment to type-
+;; check at the GameWidget call site.
+
+(defn overlay-map []
+  {"hud"  (fn ^w/Widget [^w/BuildContext _ctx ^fg/Game _game] (hud-impl))
+   "died" (fn ^w/Widget [^w/BuildContext _ctx ^fg/Game _game]
+            (centered-banner "You Died" "Press R to restart"))
+   "won"  (fn ^w/Widget [^w/BuildContext _ctx ^fg/Game _game]
+            (centered-banner "You Won!" "Press R to play again"))})

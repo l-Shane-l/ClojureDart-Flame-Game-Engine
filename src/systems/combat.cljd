@@ -1,0 +1,92 @@
+(ns systems.combat
+  (:require [state :as s]
+            [systems.collision :as col]))
+
+;; Combat handles three things:
+;;
+;;   1. attack!      — player swings; resolves what's in target cell
+;;   2. tick         — decays the transient :attack render flash; applies
+;;                     contact damage from NPCs; flips :game-state on death
+;;   3. invuln check — short window after taking a hit
+;;
+;; All logic is pure functions of world; one imperative entry point per
+;; player action lives at the bottom.
+
+(def ^:private invuln-duration 0.6)
+(def ^:private attack-cooldown 0.3)
+(def ^:private attack-flash-time 0.15)
+
+;; --- predicates -----------------------------------------------------------
+(defn invulnerable? [world]
+  (< (:time world) (get-in world [:character :invuln-until])))
+
+(defn can-attack? [world]
+  (>= (:time world)
+      (get-in world [:character :next-attack-at] 0.0)))
+
+;; --- pure transforms ------------------------------------------------------
+(defn- target-cell [world]
+  (let [{:keys [col row facing]} (:character world)
+        [dc dr] facing]
+    [(+ col dc) (+ row dr)]))
+
+(defn- resolve-attack [world]
+  (let [[tc tr] (target-cell world)
+        npc (col/npc-at world tc tr)
+        box (col/box-at world tc tr)]
+    (cond
+      npc
+      (-> world (update :npcs dissoc (first npc)))
+      box
+      (let [[id b] box
+            world' (update world :boxes dissoc id)]
+        (if-let [contains (:contains b)]
+          (let [item-id (keyword (str "item-" tc "-" tr))]
+            (assoc-in world' [:items item-id]
+                      {:kind contains :col tc :row tr}))
+          world'))
+
+      :else world)))
+
+(defn perform-attack [world]
+  (if (can-attack? world)
+    (let [[tc tr] (target-cell world)
+          now (:time world)]
+      (-> world
+          (assoc :attack {:col tc :row tr :until (+ now attack-flash-time)})
+          (assoc-in [:character :next-attack-at] (+ now attack-cooldown))
+          (resolve-attack)))
+    world))
+
+(defn- npc-touching-character? [world]
+  (let [{:keys [col row]} (:character world)]
+    (some (fn [[_ npc]]
+            (and (= (:col npc) col) (= (:row npc) row)))
+          (:npcs world))))
+
+(defn apply-contact-damage [world]
+  (if (and (npc-touching-character? world)
+           (not (invulnerable? world)))
+    (let [w' (update-in world [:character :hp] dec)
+          w'' (assoc-in w' [:character :invuln-until]
+                        (+ (:time w') invuln-duration))]
+      (if (<= (:hp (:character w'')) 0)
+        (assoc w'' :game-state :dead)
+        w''))
+    world))
+
+(defn decay-attack-flash [world]
+  (if-let [a (:attack world)]
+    (if (>= (:time world) (:until a))
+      (assoc world :attack nil)
+      world)
+    world))
+
+(defn tick [world]
+  (-> world
+      apply-contact-damage
+      decay-attack-flash))
+
+;; --- imperative entry -----------------------------------------------------
+(defn attack! []
+  (swap! s/!state perform-attack))

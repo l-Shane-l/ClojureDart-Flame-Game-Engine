@@ -1,0 +1,18 @@
+(ns world.grid)
+
+(defn in-bounds? [{:keys [cols rows]} c r]
+  (and (<= 0 c (dec cols))
+       (<= 0 r (dec rows))))
+
+(defn tile-at [world c r]
+  (get-in world [:tiles [c r]]))
+
+(defn floor? [world c r]
+  (let [t (tile-at world c r)]
+    (or (= t :floor) (= t :exit))))
+
+(defn wall? [world c r]
+  (= (tile-at world c r) :wall))
+
+(defn exit? [world c r]
+  (= (tile-at world c r) :exit))

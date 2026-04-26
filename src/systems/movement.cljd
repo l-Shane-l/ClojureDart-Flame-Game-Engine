@@ -1,0 +1,27 @@
+(ns systems.movement
+  (:require [systems.collision :as col]))
+
+;; Movement transforms. Pure: take a world and return one.
+;; Pickup, exit-stepping, and combat are layered on at the controls layer
+;; so movement stays focused on "can entity X move dc/dr?".
+
+(defn step-character [world dc dr]
+  (let [{:keys [col row facing]} (:character world)
+        nc (+ col dc)
+        nr (+ row dr)
+        new-facing (if (or (not= 0 dc) (not= 0 dr)) [dc dr] facing)
+        moved? (col/passable-for-character? world nc nr)]
+    (update world :character
+            (fn [c]
+              (cond-> (assoc c :facing new-facing)
+                moved? (assoc :col nc :row nr))))))
+
+(defn step-npc [world npc dc dr]
+  (let [nc (+ (:col npc) dc)
+        nr (+ (:row npc) dr)
+        ;; only update facing on horizontal moves so vertical motion keeps
+        ;; the last horizontal direction
+        new-facing (if (zero? dc) (:facing npc) [dc dr])]
+    (if (col/passable-for-npc? world nc nr)
+      (assoc npc :col nc :row nr :facing new-facing)
+      (assoc npc :facing new-facing))))
